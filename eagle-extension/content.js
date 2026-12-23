@@ -23,6 +23,7 @@ let source;
 let audio;
 let generation = 0;
 const states = new Map();
+const errors = new Map();
 
 function mediaSource(media) {
   return media.currentSrc || media.src || media.querySelector('source[src]')?.src || '';
@@ -34,19 +35,98 @@ function render(state = '') {
   else button.replaceChildren(icon);
   button.title = {
     saved: 'Уже сохранено в Eagle', pending: 'Отправляю в Eagle…',
-    error: 'Ошибка сохранения. Проверь, открыт ли Eagle, и попробуй снова.'
+    error: errors.get(source) || 'Ошибка сохранения. Проверь, открыт ли Eagle, и попробуй снова.'
   }[state] || 'Отправить в Eagle';
   button.setAttribute('aria-label', button.title);
 }
-function position() {
-  const rect = active?.getBoundingClientRect();
-  const visible = active?.isConnected && rect.width >= 42 && rect.height >= 42 &&
-    rect.right >= 36 && rect.bottom >= 36 && rect.left < innerWidth - 36 && rect.top < innerHeight - 36;
-  host.style.setProperty('display', visible ? 'block' : 'none', 'important');
+const badges = new Map();
+
+function place(overlay, media) {
+  const rect = media?.getBoundingClientRect();
+  const leftInset = Math.min(24, Math.max(4, (rect?.width ?? 0) * 0.05));
+  const bottomInset = Math.min(72, Math.max(6, (rect?.height ?? 0) * 0.14));
+  const left = Math.max(0, rect?.left ?? 0) + leftInset;
+  const top = Math.min(innerHeight, rect?.bottom ?? 0) - 34 - bottomInset;
+  const visible = media?.isConnected && rect.width >= 42 && rect.height >= 42 &&
+    left + 34 <= Math.min(innerWidth, rect.right) && top >= Math.max(0, rect.top);
+  overlay.style.setProperty('display', visible ? 'block' : 'none', 'important');
   if (!visible) return;
-  host.style.setProperty('left', `${Math.min(rect.right, innerWidth) - 38}px`, 'important');
-  host.style.setProperty('top', `${Math.max(0, rect.top) + 4}px`, 'important');
+  overlay.style.setProperty('left', `${left}px`, 'important');
+  overlay.style.setProperty('top', `${top}px`, 'important');
 }
+
+function markSaved(media, url) {
+  if (!media.isConnected || mediaSource(media) !== url) return;
+  const existing = badges.get(media);
+  if (existing?.url === url) return;
+  existing?.overlay.remove();
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'all:initial!important;position:fixed!important;z-index:2147483647!important;pointer-events:none!important';
+  const root = overlay.attachShadow({ mode: 'closed' });
+  const check = document.createElement('span');
+  check.textContent = '✓';
+  check.setAttribute('role', 'img');
+  check.setAttribute('aria-label', 'Сохранено в Eagle');
+  check.style.cssText = 'display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:#246653;color:white;font:bold 20px system-ui;box-shadow:0 2px 6px #0004';
+  root.append(check);
+  document.documentElement.append(overlay);
+  badges.set(media, { url, overlay });
+  place(overlay, media);
+}
+
+function position() {
+  place(host, active && button.dataset.state !== 'saved' ? active : undefined);
+  for (const [media, badge] of badges) {
+    if (!media.isConnected || mediaSource(media) !== badge.url) {
+      badge.overlay.remove();
+      badges.delete(media);
+    } else {
+      place(badge.overlay, media);
+    }
+  }
+}
+
+async function restoreBadge(media) {
+  const url = mediaSource(media);
+  if (!/^(https?:|data:|blob:)/i.test(url)) return;
+  try {
+    const directVideo = await pinterestMp4(media, url).catch(() => '');
+    const result = await chrome.runtime.sendMessage({ type: 'status', source: directVideo || url });
+    if (result?.saved) {
+      states.set(url, 'saved');
+      markSaved(media, url);
+      if (active === media && mediaSource(media) === url) render('saved');
+      position();
+    }
+  } catch { /* The extension may have been reloaded. */ }
+}
+
+const mediaObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) restoreBadge(entry.target);
+});
+function observeMedia(root) {
+  if (root.matches?.('img, video')) mediaObserver.observe(root);
+  for (const media of root.querySelectorAll?.('img, video') ?? []) mediaObserver.observe(media);
+}
+observeMedia(document);
+new MutationObserver(records => {
+  for (const record of records) {
+    for (const element of record.addedNodes) observeMedia(element);
+    for (const element of record.removedNodes) {
+      if (element.matches?.('img, video') && !element.isConnected) mediaObserver.unobserve(element);
+      for (const media of element.querySelectorAll?.('img, video') ?? []) {
+        if (!media.isConnected) mediaObserver.unobserve(media);
+      }
+    }
+  }
+}).observe(document.documentElement, { childList: true, subtree: true });
+function mediaLoaded(event) {
+  if (!event.target.matches?.('img, video')) return;
+  position();
+  restoreBadge(event.target);
+}
+document.addEventListener('load', mediaLoaded, true);
+document.addEventListener('loadedmetadata', mediaLoaded, true);
 document.addEventListener('pointerover', async event => {
   if (event.composedPath().includes(host)) return;
   const media = event.target.closest?.('img, video');
@@ -55,13 +135,19 @@ document.addEventListener('pointerover', async event => {
   const request = ++generation;
   active = /^(https?:|data:|blob:)/i.test(url) ? media : undefined;
   source = active ? url : undefined;
+  if (active) render(states.get(url));
   position();
   if (!active) return;
-  render(states.get(url));
   try {
     
-    const result = await chrome.runtime.sendMessage({ type: 'status', source: url });
-    if (request === generation && result?.saved) render('saved');
+    const directVideo = await pinterestMp4(media, url).catch(() => '');
+    const result = await chrome.runtime.sendMessage({ type: 'status', source: directVideo || url });
+    if (request === generation && result?.saved) {
+      states.set(url, 'saved');
+      markSaved(media, url);
+      render('saved');
+      position();
+    }
   } catch { /* The click reports any persistent storage error. */ }
 }, true);
 addEventListener('scroll', position, true);
@@ -81,6 +167,29 @@ async function bubble() {
   tone.start(now);
   tone.stop(now + 0.13);
 }
+async function pinterestMp4(media, sourceUrl) {
+  const pin = location.pathname.match(/^\/pin\/(\d+)\/?$/);
+  if (!pin || !/(^|\.)pinterest\.com$/i.test(location.hostname) || media.tagName !== 'VIDEO') return '';
+  const asset = [media.poster, sourceUrl, ...Array.from(media.querySelectorAll('source[src]'), item => item.src)]
+    .filter(value => /^https?:\/\/[^/]*\.pinimg\.com\//i.test(value))
+    .map(value => value.match(/[a-f0-9]{32}/i)?.[0]).find(Boolean);
+  const area = video => {
+    const rect = video.getBoundingClientRect();
+    return Math.max(0, Math.min(rect.right, innerWidth) - Math.max(0, rect.left)) *
+      Math.max(0, Math.min(rect.bottom, innerHeight) - Math.max(0, rect.top));
+  };
+  const currentArea = area(media);
+  const isPrimary = currentArea > 0 && [...document.querySelectorAll('video')].every(video =>
+    video === media || area(video) < currentArea);
+  const result = await chrome.runtime.sendMessage({
+    type: 'pinterest-mp4', pin: pin[1], asset, allowUnique: isPrimary,
+    pageUrls: asset ? [...new Set([...document.scripts].flatMap(script =>
+      (script.textContent.match(/https:\/\/v\d*\.pinimg\.com\/videos\/[a-z\d_./%-]+\.mp4\b/gi) ?? [])
+        .filter(url => url.includes(asset))))].slice(0, 30) : []
+  });
+  return result?.url || '';
+}
+
 button.addEventListener('click', async event => {
   if (!event.isTrusted || !active || button.disabled) return;
   const media = active;
@@ -93,9 +202,16 @@ button.addEventListener('click', async event => {
     audio.resume().catch(() => {});
   } catch { /* Audio availability does not affect the import. */ }
   let state = 'error';
+  let errorMessage = 'Не удалось прочитать видео или связаться с расширением.';
   try {
-    let payload = url;
-    if (url.startsWith('blob:')) {
+    const directVideo = await pinterestMp4(media, url).catch(() => '');
+    let payload = directVideo || url;
+    if (media.tagName === 'VIDEO' && /\.m3u8(?:[?#]|$)/i.test(payload)) {
+      errorMessage = 'Плеер отдаёт поток (HLS). Прямой MP4 не найден.';
+      throw new Error('No direct video file');
+    }
+    if (payload.startsWith('blob:')) {
+      errorMessage = 'Плеер не отдаёт отдельный видеофайл. Прямой MP4 не найден.';
       const file = await (await fetch(url)).blob();
       payload = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -105,14 +221,19 @@ button.addEventListener('click', async event => {
       });
     }
     
-    const urlName = url.startsWith('http') ? new URL(url).pathname.split('/').pop() : '';
+    const urlName = payload.startsWith('http') ? new URL(payload).pathname.split('/').pop() : '';
     const name = (media.alt || urlName?.replace(/\.[^.]+$/, '') || document.title || 'Eagle').slice(0, 180);
-    const result = await chrome.runtime.sendMessage({ type: 'save', source: url, url: payload, name, website: location.href });
+    errorMessage = 'Eagle не подтвердил импорт. Проверь, что Eagle открыт.';
+    const result = await chrome.runtime.sendMessage({ type: 'save', source: directVideo || url, url: payload, name, website: location.href });
     if (result?.ok) {
       state = 'saved';
       if (!result.duplicate) bubble().catch(() => {});
     }
   } catch { /* The red button offers a retry. */ }
+  if (state === 'error') errors.set(url, errorMessage);
+  else errors.delete(url);
   states.set(url, state);
+  if (state === 'saved') markSaved(media, url);
   if (active === media && mediaSource(media) === url) render(state);
+  position();
 });

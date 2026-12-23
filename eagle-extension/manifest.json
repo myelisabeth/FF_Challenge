@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Save to Eagle",
-  "version": "0.1.0",
+  "version": "0.1.9",
   "description": "Сохраняет картинки и видео с сайтов в Eagle.",
   "permissions": [
     "storage"
   ],
   "host_permissions": [
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "https://www.pinterest.com/*"
   ],
   "background": {
     "service_worker": "worker.js"
