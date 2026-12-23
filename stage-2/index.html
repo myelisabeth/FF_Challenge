@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eagle — проверка сценария</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f5f5f8; color: #242434; font: 16px system-ui, sans-serif; }
+  main { max-width: 860px; margin: 48px auto; padding: 0 24px; }
+  h1 { margin-bottom: 8px; }
+  p { line-height: 1.5; }
+  .controls { display: flex; flex-wrap: wrap; gap: 16px; margin: 24px 0; }
+  .labels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 16px; }
+  figure { margin: 0; }
+  figcaption { margin-top: 8px; }
+  .media { position: relative; overflow: hidden; border-radius: 12px; background: #2a293c; aspect-ratio: 3 / 2; }
+  .media > img, .media > video { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .save { position: absolute; top: 10px; right: 10px; width: 38px; height: 38px; border: 0; border-radius: 10px; background: #458CFB; color: white; font: 700 18px system-ui; opacity: 0; pointer-events: none; cursor: pointer; }
+  .media:hover .save, .media:focus-within .save, .save[data-state="saved"], .save[data-state="error"] { opacity: 1; pointer-events: auto; }
+  .save .eagle-icon { display: block; width: 28px; height: 28px; margin: auto;
+    clip-path: polygon(
+      15% 35%, 21% 26%, 28% 20%, 37% 15%, 46% 13%, 57% 13%, 66% 16%, 73% 21%,
+      68% 26%, 64% 33%, 61% 40%, 60% 48%, 61% 56%, 65% 64%, 71% 71%, 78% 75%,
+      72% 80%, 64% 84%, 55% 87%, 47% 87%, 38% 85%, 30% 81%, 24% 75%, 19% 67%,
+      16% 58%, 16% 48%, 19% 39%, 23% 32%, 15% 35%,
+      23% 32%, 73% 21%, 76% 24%,
+      81% 30%, 85% 38%, 87% 45%, 87% 50%, 82% 46%, 77% 43%, 72% 43%, 65% 45%,
+      67% 38%, 70% 31%, 76% 24%, 73% 21%, 23% 32%
+    ); }
+  .save[data-state="saved"] { background: #246653; }
+  .save[data-state="error"] { background: #b42332; }
+  @media (hover: none) { .save { opacity: 1; pointer-events: auto; } }
+</style>
+<main>
+  <h1>Сохранение в Eagle</h1>
+  <p>Открой Eagle, наведи курсор на картинку или видео и нажми кнопку в углу.</p>
+  <div class="controls">
+    <label><input id="fail" type="checkbox"> Имитировать ошибку</label>
+    <label>Свой файл <input id="sample" type="file" accept="image/jpeg,image/png,image/gif,video/mp4"></label>
+  </div>
+  <div class="labels">
+    <figure>
+      <div class="media">
+        <img id="image" alt="Демонстрационная картинка">
+        <button class="save" type="button" aria-label="Отправить картинку в Eagle"><img class="eagle-icon" src="eagle-icon.png" alt=""></button>
+      </div>
+      <figcaption>Картинка</figcaption>
+    </figure>
+    <figure>
+      <div class="media">
+        <video id="video" controls muted playsinline preload="metadata" src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4"></video>
+        <button class="save" type="button" aria-label="Отправить видео в Eagle"><img class="eagle-icon" src="eagle-icon.png" alt=""></button>
+      </div>
+      <figcaption>Видео</figcaption>
+    </figure>
+  </div>
+  <p id="status" role="status"></p>
+</main>
+<script>
+  const image = document.querySelector('#image');
+  const video = document.querySelector('#video');
+  const canvas = document.createElement('canvas');
+  canvas.width = 600;
+  canvas.height = 400;
+  const brush = canvas.getContext('2d');
+  brush.fillStyle = '#d1d1ff';
+  brush.fillRect(0, 0, 600, 400);
+  brush.fillStyle = '#55438e';
+  brush.beginPath();
+  brush.arc(300, 200, 125, 0, Math.PI * 2);
+  brush.fill();
+  image.src = canvas.toDataURL();
+  video.poster = image.src;
+
+  const samples = new Map();
+  const supportedTypes = new Map([
+    ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'],
+    ['gif', 'image/gif'], ['mp4', 'video/mp4']
+  ]);
+  let selection = 0;
+
+  async function canOpen(file, url) {
+    if (file.type.startsWith('image/')) {
+      const preview = new Image();
+      preview.src = url;
+      await preview.decode();
+      return;
+    }
+    const preview = document.createElement('video');
+    preview.preload = 'metadata';
+    try {
+      await new Promise((resolve, reject) => {
+        preview.addEventListener('loadedmetadata', resolve, { once: true });
+        preview.addEventListener('error', reject, { once: true });
+        preview.src = url;
+      });
+    } finally {
+      preview.removeAttribute('src');
+      preview.load();
+    }
+  }
+
+  document.querySelector('#sample').addEventListener('change', async (event) => {
+    const input = event.target;
+    const picked = input.files[0];
+    if (!picked) return;
+    input.value = '';
+    const request = ++selection;
+    const type = supportedTypes.get(picked.name.split('.').pop().toLowerCase());
+    if (!type || !picked.size) {
+      status.textContent = 'Выбери JPEG, PNG, GIF или MP4.';
+      return;
+    }
+
+    const file = picked.type === type ? picked : new File([picked], picked.name, { type });
+    const target = type === 'video/mp4' ? video : image;
+    const button = target.parentElement.querySelector('.save');
+    if (button.dataset.state === 'pending') {
+      status.textContent = 'Дождись завершения отправки в Eagle.';
+      return;
+    }
+
+    const url = URL.createObjectURL(file);
+    try {
+      await canOpen(file, url);
+      if (request !== selection) return;
+      if (button.dataset.state === 'pending') {
+        status.textContent = 'Дождись завершения отправки в Eagle.';
+        return;
+      }
+      const previousUrl = samples.get(target)?.url;
+      samples.set(target, { file, url });
+      target.src = url;
+      if (previousUrl) URL.revokeObjectURL(previousUrl);
+      target.dispatchEvent(new Event('samplechange'));
+      status.textContent = '';
+    } catch {
+      if (request === selection) status.textContent = 'Не удалось открыть файл. Выбери JPEG, PNG, GIF или MP4.';
+    } finally {
+      if (samples.get(target)?.url !== url) URL.revokeObjectURL(url);
+    }
+  });
+
+  let audio;
+  async function playBubble() {
+    audio ??= new AudioContext();
+    await audio.resume();
+    const start = audio.currentTime;
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.setValueAtTime(640, start);
+    tone.frequency.exponentialRampToValueAtTime(180, start + 0.11);
+    volume.gain.setValueAtTime(0.13, start);
+    volume.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(start);
+    tone.stop(start + 0.13);
+  }
+
+  function readFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener('load', () => resolve(reader.result));
+      reader.addEventListener('error', () => reject(reader.error));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function sendToEagle(media) {
+    const sample = samples.get(media);
+    const url = sample ? await readFile(sample.file) : media.currentSrc || media.src;
+    const name = sample ? sample.file.name.replace(/\.[^.]+$/, '') : media === image
+      ? 'FF Challenge — тестовая картинка'
+      : 'FF Challenge — тестовое видео';
+    const response = await fetch('http://127.0.0.1:41595/api/item/addFromURL', {
+      method: 'POST',
+      body: JSON.stringify({ url, name }),
+      signal: AbortSignal.timeout(30000)
+    });
+    const result = await response.json();
+    if (!response.ok || result.status !== 'success') {
+      throw new Error('Eagle did not confirm the import');
+    }
+  }
+
+  const failure = document.querySelector('#fail');
+  const status = document.querySelector('#status');
+  const saved = new Set();
+
+  async function mediaKey(media) {
+    const sample = samples.get(media);
+    if (!sample) return media === image ? 'demo-png-v1' : video.getAttribute('src');
+    const digest = await crypto.subtle.digest('SHA-256', await sample.file.arrayBuffer());
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  function wasSaved(key) {
+    try {
+      return saved.has(key) || localStorage.getItem('ff-eagle-saved:' + key) === '1';
+    } catch {
+      return saved.has(key);
+    }
+  }
+
+  function rememberSaved(key) {
+    saved.add(key);
+    try {
+      localStorage.setItem('ff-eagle-saved:' + key, '1');
+    } catch {
+      // The current page still prevents duplicates if browser storage is unavailable.
+    }
+  }
+
+  for (const button of document.querySelectorAll('.save')) {
+    const media = button.parentElement.querySelector('img, video');
+    const icon = button.firstElementChild;
+    let keyRequest = 0;
+    let key;
+
+    function showSaved() {
+      button.dataset.state = 'saved';
+      button.textContent = '✓';
+      button.disabled = true;
+      button.setAttribute('aria-label', 'Уже сохранено в Eagle');
+    }
+
+    const sendLabel = button.getAttribute('aria-label');
+    async function refresh() {
+      const request = ++keyRequest;
+      button.disabled = true;
+      key = undefined;
+      delete button.dataset.state;
+      button.replaceChildren(icon);
+      button.setAttribute('aria-label', sendLabel);
+      try {
+        const nextKey = await mediaKey(media);
+        if (request !== keyRequest) return;
+        key = nextKey;
+        if (wasSaved(key)) showSaved();
+        else button.disabled = false;
+      } catch {
+        if (request !== keyRequest) return;
+        button.dataset.state = 'error';
+        status.textContent = 'Не удалось прочитать файл.';
+      }
+    }
+
+    media.addEventListener('samplechange', refresh);
+    refresh();
+    button.addEventListener('click', async () => {
+      if (!key || button.disabled || wasSaved(key)) return;
+      button.dataset.state = 'pending';
+      button.disabled = true;
+      status.textContent = 'Отправляю в Eagle…';
+      try {
+        if (failure.checked) throw new Error('Simulated error');
+        await sendToEagle(media);
+        rememberSaved(key);
+        showSaved();
+        status.textContent = 'Файл сохранён в Eagle.';
+        playBubble().catch(() => {});
+      } catch {
+        button.dataset.state = 'error';
+        button.disabled = false;
+        status.textContent = failure.checked ? 'Тестовая ошибка сохранения.' :
+          'Не удалось подтвердить сохранение. Проверь библиотеку Eagle и убедись, что приложение открыто.';
+      }
+    });
+  }
+</script>
+</html>
